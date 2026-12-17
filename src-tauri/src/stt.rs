@@ -783,7 +783,8 @@ mod openai {
 
     #[cfg(test)]
     mod tests {
-        use super::model_for_request;
+        use super::{model_for_request, request_form, TranscribeInput};
+        use futures_util::TryStreamExt;
 
         #[test]
         fn default_and_legacy_openai_models_use_gpt_transcribe() {
@@ -802,6 +803,46 @@ mod openai {
             }
         }
 
+        #[tokio::test]
+        async fn multipart_language_hint_follows_the_resolved_model() {
+            for (configured, language, model, field) in [
+                (None, Some("auto"), "gpt-transcribe", None),
+                (None, None, "gpt-transcribe", None),
+                (Some("gpt-4o-transcribe"), Some("zh"), "gpt-transcribe", Some("languages[]")),
+                (Some("gpt-transcribe"), Some("en"), "gpt-transcribe", Some("languages[]")),
+                (Some("custom-model"), Some("en"), "custom-model", Some("language")),
+            ] {
+                let (resolved, form) = request_form(&TranscribeInput {
+                    wav: b"synthetic fixture",
+                    api_key: "",
+                    model: configured,
+                    language,
+                    hotwords: &[],
+                    context_candidates: &[],
+                })
+                .unwrap();
+                assert_eq!(resolved, model);
+                let bytes = form
+                    .into_stream()
+                    .try_fold(Vec::new(), |mut bytes, chunk| async move {
+                        bytes.extend_from_slice(&chunk);
+                        Ok(bytes)
+                    })
+                    .await
+                    .unwrap();
+                let body = String::from_utf8(bytes).unwrap();
+                assert!(body.contains(&format!("name=\"model\"\r\n\r\n{model}\r\n")));
+                for name in ["language", "languages[]"] {
+                    let disposition = format!("name=\"{name}\"\r\n");
+                    assert_eq!(body.matches(&disposition).count(), usize::from(field == Some(name)));
+                    if field == Some(name) {
+                        let value = language.unwrap();
+                        assert!(body.contains(&format!("{disposition}\r\n{value}\r\n")));
+                    }
+                }
+            }
+        }
+
         #[test]
         fn explicit_nonlegacy_model_ids_are_preserved() {
             for model in ["gpt-transcribe", "future-transcription-model"] {
@@ -815,10 +856,7 @@ mod openai {
         text: String,
     }
 
-    pub async fn transcribe(input: TranscribeInput<'_>) -> Result<TranscribeOutput> {
-        if input.api_key.is_empty() {
-            return Err(missing_key(Provider::Openai));
-        }
+    fn request_form(input: &TranscribeInput<'_>) -> Result<(String, Form)> {
         let model = model_for_request(input.model).to_string();
         let mut form = Form::new()
             .text("model", model.clone())
@@ -830,7 +868,12 @@ mod openai {
             )
             .text("response_format", "json");
         if let Some(lang) = input.language.filter(|l| *l != "auto") {
-            form = form.text("language", lang.to_string());
+            let field = if model == DEFAULT_MODEL {
+                "languages[]"
+            } else {
+                "language"
+            };
+            form = form.text(field, lang.to_string());
         }
         // OpenAI's `prompt` field has the same ~224-token ceiling as Groq.
         let merged = super::merge_bias_terms(input.hotwords, input.context_candidates, 30);
@@ -843,6 +886,15 @@ mod openai {
                 ),
             );
         }
+
+        Ok((model, form))
+    }
+
+    pub async fn transcribe(input: TranscribeInput<'_>) -> Result<TranscribeOutput> {
+        if input.api_key.is_empty() {
+            return Err(missing_key(Provider::Openai));
+        }
+        let (model, form) = request_form(&input)?;
 
         let client = reqwest::Client::new();
         let res = client
