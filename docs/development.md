@@ -25,6 +25,10 @@ pnpm tauri build --bundles app
 
 The tests cover audio helpers, device-cache behavior, correction detection, proper-noun extraction, and streaming transcript assembly. They use local synthetic fixtures and do not download model weights or call paid APIs. Native permissions and a real dictation still need a manual smoke test.
 
+## OpenAI transcription
+
+Vibeking sends completed recordings to the OpenAI file transcription API. Its optional OpenAI engine defaults to `gpt-transcribe`, the [recommended file transcription model](https://developers.openai.com/api/docs/guides/speech-to-text). At request time, the OpenAI adapter maps known legacy model IDs to the new default; it does not rewrite saved settings or change the selected recognition engine. The OpenAI API is separate from on-device Whisper.
+
 ## Structure
 
 | Path | Responsibility |

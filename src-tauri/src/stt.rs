@@ -762,7 +762,53 @@ mod openai {
     use super::*;
 
     const ENDPOINT: &str = "https://api.openai.com/v1/audio/transcriptions";
-    pub const DEFAULT_MODEL: &str = "gpt-4o-transcribe";
+    pub const DEFAULT_MODEL: &str = "gpt-transcribe";
+
+    // This adapter returns plain text, not speaker labels or timestamps.
+    // Resolve legacy OpenAI selections here, never in shared settings or local engines.
+    fn model_for_request(configured: Option<&str>) -> &str {
+        match configured.map(str::trim) {
+            None
+            | Some(
+                "" | "whisper-1"
+                    | "gpt-4o-transcribe"
+                    | "gpt-4o-mini-transcribe"
+                    | "gpt-4o-mini-transcribe-2025-03-20"
+                    | "gpt-4o-mini-transcribe-2025-12-15"
+                    | "gpt-4o-transcribe-diarize",
+            ) => DEFAULT_MODEL,
+            Some(model) => model,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::model_for_request;
+
+        #[test]
+        fn default_and_legacy_openai_models_use_gpt_transcribe() {
+            for configured in [
+                None,
+                Some(""),
+                Some("  "),
+                Some("whisper-1"),
+                Some("gpt-4o-transcribe"),
+                Some("gpt-4o-mini-transcribe"),
+                Some("gpt-4o-mini-transcribe-2025-03-20"),
+                Some("gpt-4o-mini-transcribe-2025-12-15"),
+                Some("gpt-4o-transcribe-diarize"),
+            ] {
+                assert_eq!(model_for_request(configured), "gpt-transcribe", "{configured:?}");
+            }
+        }
+
+        #[test]
+        fn explicit_nonlegacy_model_ids_are_preserved() {
+            for model in ["gpt-transcribe", "future-transcription-model"] {
+                assert_eq!(model_for_request(Some(model)), model);
+            }
+        }
+    }
 
     #[derive(Debug, Deserialize)]
     struct Response {
@@ -773,7 +819,7 @@ mod openai {
         if input.api_key.is_empty() {
             return Err(missing_key(Provider::Openai));
         }
-        let model = input.model.unwrap_or(DEFAULT_MODEL).to_string();
+        let model = model_for_request(input.model).to_string();
         let mut form = Form::new()
             .text("model", model.clone())
             .part(
